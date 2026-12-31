@@ -60,7 +60,7 @@ public sealed class PublishExecutor(
 
     /// <inheritdoc />
     /// <exception cref="AppException">
-    /// account_not_linked; revision_conflict when the scene was saved since; what <see cref="PublishPlans.For"/>
+    /// account_not_linked; revision_conflict when the scene or source changed since; what <see cref="PublishPlans.For"/>
     /// throws; a failure of <see cref="Stopping"/>, which leaves the segments not sent failed or skipped
     /// </exception>
     public async Task RunAsync(JobRun run, CancellationToken cancellationToken)
@@ -69,10 +69,7 @@ public sealed class PublishExecutor(
         await EnsureLinkedAsync(cancellationToken);
         var opened = await projects.GetAsync(request.ProjectId, cancellationToken);
         var project = opened.Project;
-        if (project.Revision != request.Revision)
-            throw new AppException(
-                ErrorCode.RevisionConflict,
-                $"Project {project.Id} is at revision {project.Revision}, the publication was asked for {request.Revision}");
+        request.EnsureCurrent(project);
 
         var name = request.Target.PackName;
         var known = (await packs.ListAsync(cancellationToken))

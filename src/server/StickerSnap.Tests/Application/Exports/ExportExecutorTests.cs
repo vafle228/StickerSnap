@@ -76,7 +76,8 @@ public sealed class ExportExecutorTests : IAsyncDisposable
 
     private async Task<Job> ExportAsync(JobState end, int revision = 12, params string[] segments)
     {
-        var job = _queue.Enqueue(new JobRequest.Export(Cat.Id, revision, segments.Length > 0 ? segments : ["seg-1", "seg-2"]));
+        var request = new JobRequest.Export(Cat.Id, revision, segments.Length > 0 ? segments : ["seg-1", "seg-2"]);
+        var job = _queue.Enqueue(request with { AcceptedSource = Cat.Source });
         return await _events.UntilAsync(job.Id, end);
     }
 
@@ -248,7 +249,7 @@ public sealed class ExportExecutorTests : IAsyncDisposable
                 await Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>());
                 return Renders.Of(call.Arg<SegmentRender>());
             });
-        var job = _queue.Enqueue(new JobRequest.Export(Cat.Id, 12, ["seg-1", "seg-2"]));
+        var job = _queue.Enqueue(new JobRequest.Export(Cat.Id, 12, ["seg-1", "seg-2"]) { AcceptedSource = Cat.Source });
         await started.Task.WaitAsync(TimeSpan.FromSeconds(10), Cancel);
 
         _queue.Cancel(job.Id);

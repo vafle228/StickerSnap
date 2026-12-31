@@ -221,6 +221,31 @@ public sealed class ProjectsEndpointTests : IDisposable
     }
 
     [Theory]
+    [InlineData("Projects/truncated.ssproj", "project_invalid")]
+    [InlineData("Projects/too-new.ssproj", "project_too_new")]
+    public async Task Refuses_to_trash_an_unreadable_project_but_can_forget_it(string sample, string code)
+    {
+        var path = await SampleAsync();
+        await OpenAsync(_factory, path);
+        var content = SampleProjects.Bytes(sample);
+        await File.WriteAllBytesAsync(path, content, Cancel);
+        var client = _factory.CreateClient();
+
+        var response = await client.DeleteAsync($"/api/v1/projects/{CatId}?mode=trash", Cancel);
+
+        response.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
+        CodeOf(await Json(response)).Should().Be(code);
+        (await client.GetFromJsonAsync<JsonArray>("/api/v1/projects", Cancel)).Should().ContainSingle();
+
+        var forgotten = await client.DeleteAsync($"/api/v1/projects/{CatId}?mode=forget", Cancel);
+
+        forgotten.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await client.GetFromJsonAsync<JsonArray>("/api/v1/projects", Cancel)).Should().BeEmpty();
+        await _factory.Trash.DidNotReceiveWithAnyArgs().MoveToTrashAsync(default!, Cancel);
+        (await File.ReadAllBytesAsync(path, Cancel)).Should().Equal(content);
+    }
+
+    [Theory]
     [InlineData("")]
     [InlineData("?mode=burn")]
     public async Task Refuses_a_removal_without_a_known_mode(string query)

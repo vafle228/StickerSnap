@@ -1,3 +1,4 @@
+using StickerSnap.Core.Errors;
 using StickerSnap.Core.Jobs;
 using StickerSnap.Core.Packs;
 using StickerSnap.Core.Projects;
@@ -20,8 +21,25 @@ public abstract record JobRequest(Guid ProjectId)
         public override IReadOnlyList<string> SegmentIds => [Segment.Id];
     }
 
+    /// <summary>Replacing a video's source does not advance the scene revision. Keep both for every run.</summary>
+    public abstract record Output(Guid ProjectId, int Revision) : JobRequest(ProjectId)
+    {
+        /// <summary>Set by the server when accepting the request, never by the client or a retry.</summary>
+        internal ProjectSource? AcceptedSource { get; init; }
+
+        internal void EnsureCurrent(Project project)
+        {
+            if (project.Revision != Revision)
+                throw new AppException(
+                    ErrorCode.RevisionConflict,
+                    $"Project {project.Id} is at revision {project.Revision}, the job was asked for {Revision}");
+            if (project.Source != AcceptedSource)
+                throw new AppException(ErrorCode.RevisionConflict, $"The video of project {project.Id} changed after the job was requested");
+        }
+    }
+
     /// <summary>«Экспорт WEBM» of saved segments, by the revision the SPA saved last.</summary>
-    public sealed record Export(Guid ProjectId, int Revision, IReadOnlyList<string> SegmentIds) : JobRequest(ProjectId)
+    public sealed record Export(Guid ProjectId, int Revision, IReadOnlyList<string> SegmentIds) : Output(ProjectId, Revision)
     {
         public override JobKind Kind => JobKind.Export;
 
@@ -30,7 +48,7 @@ public abstract record JobRequest(Guid ProjectId)
 
     /// <summary>Saved segments sent to a pack, by the revision the SPA saved last.</summary>
     public sealed record Publish(Guid ProjectId, int Revision, IReadOnlyList<PublishItem> Items, PublishTarget Target)
-        : JobRequest(ProjectId)
+        : Output(ProjectId, Revision)
     {
         public override JobKind Kind => JobKind.Publish;
 

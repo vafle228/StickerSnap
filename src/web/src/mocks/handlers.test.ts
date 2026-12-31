@@ -1,5 +1,5 @@
 import { setupServer } from "msw/node";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDb, type MockDb } from "./data";
 import { handlers } from "./handlers";
 import type { FeedbackRequest } from "../shared/api/types";
@@ -165,6 +165,29 @@ describe("demo server", () => {
       );
     });
 
+    it("refuses to trash a damaged project but can forget its card", async () => {
+      use("project-errors");
+      const path = db.projects.find((p) => p.id === DAMAGED)?.path ?? "";
+      const remove = (mode: "trash" | "forget") =>
+        call(
+          api.DELETE("/api/v1/projects/{id}", {
+            params: { path: { id: DAMAGED }, query: { mode } },
+          }),
+        );
+
+      await expect(remove("trash")).rejects.toMatchObject({
+        status: 422,
+        problem: { code: "project_invalid" },
+      });
+      expect(await ids()).toContain(DAMAGED);
+
+      await remove("forget");
+      expect(await ids()).not.toContain(DAMAGED);
+      const open = call(api.POST("/api/v1/projects/open", { body: { path } }));
+      expect(await failure(open)).toBe("project_invalid");
+      expect(await ids()).not.toContain(DAMAGED);
+    });
+
     it("brings a forgotten project back by its path, the way «Вернуть» does", async () => {
       use("ok");
       const path = db.projects[0]?.path ?? "";
@@ -254,6 +277,52 @@ describe("demo server", () => {
         }),
       );
       expect(await failure(frames)).toBe("bad_request");
+    });
+  });
+
+  describe("export retry", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      use("export-fails");
+    });
+    afterEach(() => vi.useRealTimers());
+
+    async function failedExport() {
+      const job = await call(
+        api.POST("/api/v1/jobs", {
+          body: { kind: "export", projectId: FIRST, revision: 3, segmentIds: ["seg-2"] },
+        }),
+      );
+      const params = { path: { jobId: job.id } };
+      const get = () => call(api.GET("/api/v1/jobs/{jobId}", { params }));
+      const retry = () => call(api.POST("/api/v1/jobs/{jobId}/retry", { params }));
+      vi.runAllTimers();
+      expect((await get()).error?.code).toBe("disk_full");
+      return { id: job.id, get, retry };
+    }
+
+    it("renders the same job and segment after freeing space", async () => {
+      const { id, get, retry } = await failedExport();
+      const again = await retry();
+      expect(again).toMatchObject({ id, state: "running", progress: { stage: "probe" } });
+      expect(again.error).toBeUndefined();
+      vi.runAllTimers();
+      expect(await get()).toMatchObject({
+        state: "succeeded",
+        items: [{ segmentId: "seg-2", state: "done", export: { sceneRevision: 3 } }],
+      });
+    });
+
+    it("refuses to render a different source under the same revision", async () => {
+      const { get, retry } = await failedExport();
+      await call(
+        api.PUT("/api/v1/projects/{id}/source", {
+          ...byId(FIRST),
+          body: { source: { kind: "upload", uploadId: "u-2" } },
+        }),
+      );
+      expect(await failure(retry())).toBe("revision_conflict");
+      expect((await get()).state).toBe("failed");
     });
   });
 

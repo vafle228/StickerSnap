@@ -125,6 +125,8 @@ public sealed class ProjectsController : ControllerBase
     [HttpDelete("{id:guid}", Name = "deleteProject")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound, "application/problem+json")]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity, "application/problem+json")]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status507InsufficientStorage, "application/problem+json")]
     [ProducesDefaultResponseType(typeof(ProblemDetails))]
     public async Task<IActionResult> Delete(Guid id, [FromQuery, Required] RemoveMode? mode, CancellationToken cancellationToken)
     {
