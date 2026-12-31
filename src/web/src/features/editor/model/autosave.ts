@@ -1,8 +1,9 @@
 import { create } from "zustand";
-import { api, call } from "../../../shared/api/client";
-import type { Scene } from "../../../shared/api/types";
-import { notifyProblem, problemText, toProblem, type ToastHandle } from "../../../shared/notify";
+import { api, ApiError, call } from "../../../shared/api/client";
+import type { Problem, Scene } from "../../../shared/api/types";
+import { notifyProblem, problemText, toProblem } from "../../../shared/notify";
 import { t } from "../../../shared/strings/ru";
+import { discardDraft, drafts, type Draft } from "./drafts";
 import { useEditor } from "./store";
 
 /* Autosave (plan, «Автосохранение»): a second after the last edit the scene goes to the server
@@ -36,31 +37,15 @@ export interface AutosaveOptions {
   onSaved?: (projectId: string, scene: Scene, saved: Saved) => void;
 }
 
-/** The project autosave works for: what the server has of it. */
-interface Tracked {
-  projectId?: string;
-  /** The scene object last saved; Immer gives every edit a new one, so !== means unsaved */
-  saved?: Scene;
-  revision: number;
-  conflict: boolean;
-}
-
 const sendScene = (id: string, revision: number, scene: Scene) =>
   call(
     api.PUT("/api/v1/projects/{id}/scene", { params: { path: { id } }, body: { revision, scene } }),
   );
 
 let options: Required<AutosaveOptions> = { send: sendScene, onSaved: () => {} };
-let tracked: Tracked = { revision: 0, conflict: false };
 let queue: Promise<unknown> = Promise.resolve();
 let timer: ReturnType<typeof setTimeout> | undefined;
 let retry: ReturnType<typeof setTimeout> | undefined;
-let toast: ToastHandle | undefined;
-
-function trackedOf(): Tracked {
-  const { projectId, scene, revision } = useEditor.getState();
-  return { projectId, saved: scene, revision, conflict: false };
-}
 
 function clearTimers() {
   clearTimeout(timer);
@@ -68,101 +53,121 @@ function clearTimers() {
   timer = retry = undefined;
 }
 
-/** One save at a time, each starting from the state as it is when its turn comes. */
-function enqueue<T>(job: () => Promise<T>): Promise<T> {
-  const next = queue.then(job, job);
-  queue = next.catch(() => undefined);
-  return next;
-}
-
-async function send(target: Tracked, scene: Scene) {
-  if (!target.projectId) return;
-  const saved = await options.send(target.projectId, target.revision, scene);
-  target.saved = scene;
-  target.revision = saved.revision;
-  // The project may have been closed and opened again meanwhile: the new session saves on top.
-  if (tracked.projectId === target.projectId) tracked.revision = saved.revision;
-  if (useEditor.getState().projectId === target.projectId) {
-    useEditor.setState({ revision: saved.revision });
-  }
-  options.onSaved(target.projectId, scene, saved);
-}
-
-function succeeded() {
-  clearTimeout(retry);
-  retry = undefined;
-  toast?.close();
-  toast = undefined;
-  const unsaved = useEditor.getState().scene !== tracked.saved;
-  useSave.setState({ state: unsaved ? "saving" : "saved", detail: undefined });
-}
-
-function failed(error: unknown) {
-  const problem = toProblem(error);
-  tracked.conflict = problem.code === "revision_conflict";
+function showFailure(problem: Problem) {
+  const conflict = problem.code === "revision_conflict";
   const { title, text } = problemText(problem);
-  const detail = `${title}. ${tracked.conflict ? text : t("editor.save.retry")}`;
-  // One popup for one outage: the retries that fail after it only keep the label.
-  if (useSave.getState().state !== "error") toast = notifyProblem(error, { key: "autosave" });
+  const detail = `${title}. ${conflict ? text : t("editor.save.retry")}`;
   useSave.setState({ state: "error", detail });
-  if (!tracked.conflict) {
-    clearTimeout(retry);
-    retry = setTimeout(() => void flushSave().catch(() => undefined), RETRY_MS);
+  clearTimeout(retry);
+  if (!conflict) retry = setTimeout(() => void flushSave().catch(() => undefined), RETRY_MS);
+}
+
+function showStatus(id: string | undefined) {
+  clearTimeout(retry);
+  const draft = id ? drafts.get(id) : undefined;
+  if (draft?.problem) showFailure(draft.problem);
+  else useSave.setState({ state: draft ? "saving" : "saved", detail: undefined });
+}
+
+async function send(id: string, draft: Draft) {
+  const { scene, revision } = draft;
+  let saved: Saved;
+  try {
+    saved = await options.send(id, revision, scene);
+  } catch (error) {
+    if (drafts.get(id) !== draft) throw error;
+    // Automatic retries keep one notification per project until its write succeeds.
+    draft.toast ??= notifyProblem(error, { key: `autosave-${id}` });
+    draft.problem = toProblem(error);
+    if (useEditor.getState().projectId === id) showFailure(draft.problem);
+    throw error;
+  }
+  if (drafts.get(id) !== draft) return saved.revision;
+  draft.revision = saved.revision;
+  draft.problem = undefined;
+  if (draft.scene === scene) discardDraft(id);
+  if (useEditor.getState().projectId === id) {
+    useEditor.setState({ revision: saved.revision });
+    showStatus(id);
+  }
+  options.onSaved(id, scene, saved);
+  return saved.revision;
+}
+
+/** Join an outstanding write for this project. Only a newer edit needs another turn. */
+async function saveDraft(id: string, draft: Draft): Promise<number> {
+  if (useEditor.getState().projectId === id) {
+    clearTimeout(timer);
+    timer = undefined;
+  }
+  while (draft.saving) await draft.saving;
+  if (drafts.get(id) !== draft) return draft.revision;
+  if (draft.problem?.code === "revision_conflict")
+    throw new ApiError(draft.problem.status, draft.problem);
+
+  const next = queue.then(() => send(id, draft));
+  queue = next.catch(() => undefined);
+  draft.saving = next;
+  try {
+    return await next;
+  } finally {
+    draft.saving = undefined;
   }
 }
 
-/** Saves the open project now if it has unsaved edits; resolves with the revision the server
- *  has. Export and publish go by a saved revision (contract, «Фоновые задачи»). */
-export function flushSave(): Promise<number> {
-  clearTimeout(timer);
-  timer = undefined;
-  return enqueue(async () => {
-    const target = tracked;
-    const { projectId, scene } = useEditor.getState();
-    if (!projectId || !scene || projectId !== target.projectId)
-      throw new Error("No project is open");
-    if (scene === target.saved) return target.revision;
-    if (target.conflict) throw new Error("The project was saved elsewhere");
-    try {
-      await send(target, scene);
-    } catch (error) {
-      if (target === tracked) failed(error);
-      throw error;
-    }
-    if (target === tracked) succeeded();
-    return target.revision;
-  });
+/** Export and publish go by the saved revision of the project that requested the flush. */
+export async function flushSave(): Promise<number> {
+  const { projectId, revision } = useEditor.getState();
+  if (!projectId) throw new Error("No project is open");
+  const draft = drafts.get(projectId);
+  return draft ? saveDraft(projectId, draft) : revision;
 }
 
-function edited() {
-  if (tracked.conflict) return;
+/** Forget removes the server's ID lookup. Even a save started by Back must finish first. */
+export async function saveBeforeForget(id: string): Promise<boolean> {
+  try {
+    let draft = drafts.get(id);
+    while (draft) {
+      await saveDraft(id, draft);
+      draft = drafts.get(id);
+    }
+    return true;
+  } catch (error) {
+    // An explicit user action needs feedback even if the original toast was dismissed.
+    const draft = drafts.get(id);
+    if (draft) draft.toast = notifyProblem(error, { key: `autosave-${id}` });
+    return false;
+  }
+}
+
+function edited(id: string, scene: Scene, revision: number) {
+  const draft = drafts.get(id);
+  if (draft) draft.scene = scene;
+  else drafts.set(id, { scene, revision });
+  if (draft?.problem?.code === "revision_conflict") return;
   if (useSave.getState().state === "saved") useSave.setState({ state: "saving" });
   clearTimeout(timer);
   timer = setTimeout(() => void flushSave().catch(() => undefined), SAVE_DELAY_MS);
 }
 
-/** Another project is open (or none): the edits of the one left still go to the server. */
-function switched(left: Tracked, leftScene: Scene | undefined) {
-  clearTimers();
-  if (left.projectId && leftScene && leftScene !== left.saved && !left.conflict) {
-    void enqueue(() => send(left, leftScene)).catch((error: unknown) =>
-      notifyProblem(error, { key: "autosave" }),
-    );
-  }
-  toast?.close();
-  toast = undefined;
-  tracked = trackedOf();
-  useSave.setState({ state: "saved", detail: undefined });
-}
-
 /** Watches the editor's scene until the returned function is called. */
 export function startAutosave(given: AutosaveOptions = {}): () => void {
   options = { send: given.send ?? sendScene, onSaved: given.onSaved ?? (() => {}) };
-  tracked = trackedOf();
-  useSave.setState({ state: "saved", detail: undefined });
+  const { projectId } = useEditor.getState();
+  showStatus(projectId);
+  const current = projectId && drafts.get(projectId);
+  if (current && !current.problem && !current.saving)
+    timer = setTimeout(() => void flushSave().catch(() => undefined), SAVE_DELAY_MS);
   const unsubscribe = useEditor.subscribe((state, prev) => {
-    if (state.projectId !== tracked.projectId) switched(tracked, prev.scene);
-    else if (state.scene !== prev.scene) edited();
+    if (state.projectId !== prev.projectId) {
+      clearTimers();
+      const left = prev.projectId && drafts.get(prev.projectId);
+      if (prev.projectId && left && left.problem?.code !== "revision_conflict")
+        void saveDraft(prev.projectId, left).catch(() => undefined);
+      showStatus(state.projectId);
+    } else if (state.projectId && state.scene && state.scene !== prev.scene) {
+      edited(state.projectId, state.scene, state.revision);
+    }
   });
   return () => {
     unsubscribe();

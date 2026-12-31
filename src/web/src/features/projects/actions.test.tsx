@@ -7,7 +7,9 @@ import { useApp } from "../../app/store";
 import { useToasts } from "../../shared/notify";
 import { OverlayHost } from "../../shared/overlays";
 import { platform } from "../../shared/platform";
-import { useEditor } from "../editor/model/store";
+import { useSave } from "../editor/model/autosave";
+import { editSegment, useEditor } from "../editor/model/store";
+import { useAutosave } from "../editor/model/useAutosave";
 import { useProjectActions } from "./actions";
 import { ReadingFile } from "./ReadingFile";
 
@@ -107,6 +109,71 @@ describe("rename a project", () => {
 });
 
 describe("remove or delete a project", () => {
+  function editProject(db: ReturnType<typeof useMockServer>) {
+    const [project, other] = db.projects;
+    if (!project || !other) throw new Error("no demo projects");
+    const { result } = renderHook(
+      () => {
+        useAutosave();
+        return useProjectActions();
+      },
+      { wrapper: withProviders() },
+    );
+    useApp.getState().openProject(project.id);
+    useEditor.getState().load(structuredClone(project));
+    editSegment((s) => void (s.speed = 2));
+    useApp.getState().setSection("projects");
+    const sent: string[] = [];
+    server.events.on("request:start", ({ request }) => sent.push(request.method));
+    return { db, project, other, sent, forget: result.current.forget };
+  }
+
+  it("saves the scene before forgetting its ID, including when Back already started saving", async () => {
+    const { db, project, sent, forget } = editProject(useMockServer("ok"));
+    useApp.getState().goBack();
+    useEditor.getState().unload();
+    await act(() => forget(project));
+    expect(sent).toEqual(["PUT", "DELETE"]);
+    expect(db.forgotten[0]?.scene.segments[0]?.speed).toBe(2);
+  });
+
+  it("keeps the card and unsaved edits when the write before forgetting fails", async () => {
+    const { db, project, sent, forget } = editProject(useMockServer("save-fails"));
+    await act(() => forget(project));
+    expect(sent).toEqual(["PUT"]);
+    expect(db.projects).toContain(project);
+    expect(useApp.getState().projectId).toBe(project.id);
+    expect(useEditor.getState().scene?.segments[0]?.speed).toBe(2);
+    expect(useSave.getState().state).toBe("error");
+    expect(useToasts.getState().toasts).toHaveLength(1);
+
+    await act(() => forget(project));
+    expect(sent).toEqual(["PUT", "PUT", "DELETE"]);
+    expect(db.forgotten[0]?.scene.segments[0]?.speed).toBe(2);
+    expect(useApp.getState().projectId).toBeUndefined();
+  });
+
+  it("forgets another card without saving or closing the active editor", async () => {
+    const { project, other, sent, forget } = editProject(useMockServer("ok"));
+    await act(() => forget(other));
+    expect(sent).toEqual(["DELETE"]);
+    expect(useApp.getState().projectId).toBe(project.id);
+    expect(useEditor.getState().scene?.segments[0]?.speed).toBe(2);
+    expect(useSave.getState().state).toBe("saving");
+  });
+
+  it("does not forget a conflicted project or automatically overwrite a newer revision", async () => {
+    const { db, project, sent, forget } = editProject(useMockServer("ok"));
+    project.revision += 1;
+    await act(() => forget(project));
+    useToasts.setState({ toasts: [] });
+    await act(() => forget(project));
+    expect(sent).toEqual(["PUT"]);
+    expect(db.projects).toContain(project);
+    expect(useEditor.getState().scene?.segments[0]?.speed).toBe(2);
+    expect(useToasts.getState().toasts[0]?.description).toContain("Обновите страницу");
+  });
+
   it("closes a project removed from the list and brings it back with «Вернуть»", async () => {
     const db = useMockServer("ok");
     const project = db.projects.find((p) => p.id === FIRST.id);

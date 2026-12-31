@@ -5,6 +5,7 @@ import { ApiError } from "../../../shared/api/client";
 import type { ErrorCode, Project, Scene } from "../../../shared/api/types";
 import { useToasts } from "../../../shared/notify";
 import { flushSave, RETRY_MS, SAVE_DELAY_MS, startAutosave, useSave, type Saved } from "./autosave";
+import { drafts } from "./drafts";
 import { editSegment, useEditor } from "./store";
 
 // «Кот и клавиатура», revision 3
@@ -53,6 +54,7 @@ beforeEach(() => {
 
 afterEach(() => {
   stop();
+  drafts.clear();
   vi.useRealTimers();
 });
 
@@ -191,6 +193,64 @@ describe("autosave", () => {
     expect(server.calls.map((c) => c.projectId)).toEqual([demo().id, demo().id]);
   });
 
+  it("reopens the departing scene while its save is pending and builds on its reply", async () => {
+    let release: () => void = () => {};
+    server.send.mockImplementationOnce(async (projectId, revision, scene) => {
+      server.calls.push({ projectId, revision, scene });
+      await new Promise<void>((resolve) => (release = resolve));
+      return { revision: revision + 1, savedAt: "" };
+    });
+    editSegment((s) => void (s.speed = 2));
+    useEditor.getState().unload();
+    await vi.advanceTimersByTimeAsync(0);
+    useEditor.getState().load(demo());
+    const reopened = useEditor.getState();
+    const status = state();
+    editSegment((s) => void (s.loop = "pingpong"));
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(reopened.scene?.segments[0]?.speed).toBe(2);
+    expect(reopened.revision).toBe(3);
+    expect(status).toBe("saving");
+    expect(useEditor.getState().revision).toBe(4);
+    expect(state()).toBe("saving");
+    expect(await flushSave()).toBe(5);
+    expect(server.calls.map((c) => c.revision)).toEqual([3, 4]);
+    expect(server.calls[1]?.scene.segments[0]).toMatchObject({ speed: 2, loop: "pingpong" });
+    expect(state()).toBe("saved");
+  });
+
+  it("recovers a failed save after another project and retries with the original base", async () => {
+    server.fail("save_failed");
+    editSegment((s) => void (s.speed = 2));
+    useEditor.getState().load(other());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state()).toBe("saved");
+    useEditor.getState().load(demo());
+    expect(state()).toBe("error");
+    expect(useEditor.getState().scene?.segments[0]?.speed).toBe(2);
+    await vi.advanceTimersByTimeAsync(RETRY_MS);
+    expect(server.calls.map((c) => c.revision)).toEqual([3, 3]);
+    expect(server.calls[1]?.scene.segments[0]?.speed).toBe(2);
+    expect(state()).toBe("saved");
+    expect(toasts()).toHaveLength(0);
+  });
+
+  it("does not duplicate an in-flight write or retry a conflict on a round trip", async () => {
+    server.fail("revision_conflict");
+    editSegment((s) => void (s.speed = 2));
+    const saving = flushSave();
+    await Promise.resolve();
+    useEditor.getState().unload();
+    useEditor.getState().load(demo());
+    await expect(saving).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(RETRY_MS * 2);
+    expect(server.send).toHaveBeenCalledTimes(1);
+    expect(state()).toBe("error");
+    expect(useEditor.getState().scene?.segments[0]?.speed).toBe(2);
+  });
+
   it("gives export the revision of a scene saved right now", async () => {
     editSegment((s) => void (s.speed = 2));
     const revision = await flushSave();
@@ -200,5 +260,23 @@ describe("autosave", () => {
     await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS);
     expect(server.calls).toHaveLength(1);
     expect(await flushSave()).toBe(4);
+  });
+
+  it("keeps the draft and conflict when the editor's autosave subscription restarts", async () => {
+    editSegment((s) => void (s.speed = 2));
+    stop();
+    stop = startAutosave({ send: server.send, onSaved });
+    expect(await flushSave()).toBe(4);
+    expect(server.calls[0]?.scene.segments[0]?.speed).toBe(2);
+
+    server.fail("revision_conflict");
+    editSegment((s) => void (s.speed = 3));
+    await expect(flushSave()).rejects.toThrow();
+    stop();
+    stop = startAutosave({ send: server.send, onSaved });
+    await vi.advanceTimersByTimeAsync(RETRY_MS * 2);
+    expect(useEditor.getState().scene?.segments[0]?.speed).toBe(3);
+    expect(state()).toBe("error");
+    expect(server.calls).toHaveLength(2);
   });
 });

@@ -1,5 +1,6 @@
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
+import { create as createStore } from "zustand";
 import { useApp } from "../../app/store";
 import { api, call } from "../../shared/api/client";
 import { keys } from "../../shared/api/queries";
@@ -8,6 +9,8 @@ import { confirm, notify, notifyProblem, toProblem } from "../../shared/notify";
 import { platform, type LocalFile } from "../../shared/platform";
 import { captureProblem } from "../../shared/report";
 import { t } from "../../shared/strings/ru";
+import { saveBeforeForget } from "../editor/model/autosave";
+import { discardDraft } from "../editor/model/drafts";
 import { useEditor } from "../editor/model/store";
 import { checkWebm } from "../validator/check";
 import { readFile, useImport } from "./reading";
@@ -46,6 +49,9 @@ function notifyImportProblem(error: unknown, file: LocalFile, pickAnother: () =>
 export const isWebm = (name: string) => /\.webm$/i.test(name);
 
 type Summary = Pick<ProjectSummary, "id" | "name" | "path">;
+
+// The user can switch back to the editor while DELETE is in flight.
+export const useForgetting = createStore<string[]>(() => []);
 
 function dropFromList(client: QueryClient, id: string) {
   client.setQueryData<ProjectSummary[]>(keys.projects, (list) => list?.filter((p) => p.id !== id));
@@ -147,20 +153,25 @@ export function useProjectActions() {
       }
     };
 
-    /** «Убрать из списка» acts at once and can be undone: the file stays on disk. */
+    /** «Убрать из списка» can be undone: the saved file stays on disk. */
     const forget = async (project: Summary) => {
+      if (useForgetting.getState().includes(project.id)) return;
+      useForgetting.setState((ids) => [...ids, project.id], true);
       try {
+        if (!(await saveBeforeForget(project.id))) return;
         await call(
           api.DELETE("/api/v1/projects/{id}", {
             params: { path: { id: project.id }, query: { mode: "forget" } },
           }),
         );
+        dropFromList(client, project.id);
+        closeIfOpen(project.id);
       } catch (error) {
         notifyProblem(error, { key: "project-forget" });
         return;
+      } finally {
+        useForgetting.setState((ids) => ids.filter((id) => id !== project.id), true);
       }
-      dropFromList(client, project.id);
-      closeIfOpen(project.id);
       const path = project.path;
       notify.toast({
         tone: "info",
@@ -197,6 +208,7 @@ export function useProjectActions() {
             params: { path: { id: project.id }, query: { mode: "trash" } },
           }),
         );
+        discardDraft(project.id);
         dropFromList(client, project.id);
         closeIfOpen(project.id);
         client.removeQueries({ queryKey: keys.project(project.id) });

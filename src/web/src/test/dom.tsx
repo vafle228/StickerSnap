@@ -7,6 +7,7 @@ import { useApp } from "../app/store";
 import { createDb, type MockDb } from "../mocks/data";
 import { handlers } from "../mocks/handlers";
 import type { Scenario } from "../mocks/scenarios";
+import { drafts } from "../features/editor/model/drafts";
 import { useEditor } from "../features/editor/model/store";
 import { useImport } from "../features/projects/reading";
 import { useToasts } from "../shared/notify";
@@ -26,6 +27,7 @@ const initial = {
 
 afterEach(() => {
   cleanup();
+  drafts.clear();
   server.resetHandlers();
   overlays.closeAll();
   useApp.setState(initial.app, true);
