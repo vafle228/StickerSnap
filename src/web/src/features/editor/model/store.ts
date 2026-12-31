@@ -1,6 +1,7 @@
 import { applyPatches, enablePatches, produceWithPatches, type Draft, type Patch } from "immer";
 import { create } from "zustand";
 import type { Project, Scene, Segment, SourceInfo } from "../../../shared/api/types";
+import { drafts } from "./drafts";
 import { fpsOf } from "./frame";
 import type { Edge, Selection } from "./timeline";
 
@@ -113,18 +114,21 @@ const empty = {
 
 export const useEditor = create<EditorState>()((set, get) => ({
   ...empty,
-  load: (project) =>
+  load: (project) => {
+    const { scene, revision } = drafts.get(project.id) ?? project;
+    const first = scene.segments[0];
     set({
       ...empty,
       projectId: project.id,
       name: project.name,
       source: project.source,
       mediaUrl: project.mediaUrl,
-      revision: project.revision,
-      scene: project.scene,
-      segmentId: project.scene.segments[0]?.id,
-      time: (project.scene.segments[0]?.inFrame ?? 0) / fpsOf(project.source),
-    }),
+      revision,
+      scene,
+      segmentId: first?.id,
+      time: (first?.inFrame ?? 0) / fpsOf(project.source),
+    });
+  },
   unload: () => set(empty),
   edit: (recipe, options = {}) => {
     const { scene, segmentId, past } = get();

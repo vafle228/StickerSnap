@@ -218,7 +218,12 @@ function finishedRender(
   return { ...job, state: "succeeded", progress: { fraction: 1, stage: "validate" }, items };
 }
 
-function startRender(db: MockDb, job: Job, request: JobRequest & { kind: "preview" | "export" }) {
+function startRender(
+  db: MockDb,
+  job: Job,
+  request: JobRequest & { kind: "preview" | "export" },
+  retry: boolean,
+) {
   const project = db.projects.find((p) => p.id === request.projectId);
   if (!project) return;
   const preview = request.kind === "preview";
@@ -229,8 +234,8 @@ function startRender(db: MockDb, job: Job, request: JobRequest & { kind: "previe
   const ticks = ticksOf(plans, preview);
   drawFiles(project, plans);
   const revision = preview ? project.revision : request.revision;
-  // «Экспорт не удался»: the disk fills up during the first pass
-  const failAt = db.scenario === "export-fails" && !preview ? 3 : -1;
+  // «Экспорт не удался»: the disk fills up during the first pass, then has room on retry.
+  const failAt = db.scenario === "export-fails" && !preview && !retry ? 3 : -1;
   const blobs = new Map<number, Blob | undefined>();
   let step = 0;
   let waiting = false;
@@ -386,7 +391,7 @@ function startPublish(db: MockDb, job: Job, request: PublishRequest) {
 
 /* ------------------------------------------------------------------- All jobs */
 
-export function startJob(db: MockDb, request: JobRequest): Job {
+export function startJob(db: MockDb, request: JobRequest, retry?: Job): Job {
   // A new preview of the same project cancels the previous one (3c D).
   if (request.kind === "preview") {
     for (const job of db.jobs.values()) {
@@ -401,11 +406,11 @@ export function startJob(db: MockDb, request: JobRequest): Job {
   }
   const busy = publishing(db);
   const job: Job = {
-    id: crypto.randomUUID(),
+    id: retry?.id ?? crypto.randomUUID(),
     kind: request.kind,
     projectId: request.projectId,
     state: request.kind === "publish" && busy ? "queued" : "running",
-    createdAt: new Date().toISOString(),
+    createdAt: retry?.createdAt ?? new Date().toISOString(),
     progress: { fraction: 0, stage: "probe" },
     items: itemsOf(request),
     pack:
@@ -417,7 +422,7 @@ export function startJob(db: MockDb, request: JobRequest): Job {
   };
   put(db, job);
   if (request.kind === "publish") startPublish(db, job, request);
-  else startRender(db, job, request);
+  else startRender(db, job, request, !!retry);
   return job;
 }
 

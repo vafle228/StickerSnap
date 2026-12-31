@@ -22,17 +22,14 @@ public sealed class ExportExecutor(
 
     /// <inheritdoc />
     /// <exception cref="AppException">
-    /// revision_conflict when the scene was saved since the export was asked for; what reading the
+    /// revision_conflict when the scene or source changed since the export was asked for; what reading the
     /// project throws; source_not_found
     /// </exception>
     public async Task RunAsync(JobRun run, CancellationToken cancellationToken)
     {
         var request = (JobRequest.Export)run.Request;
         var project = (await RenderSources.ProjectWithSourceAsync(projects, request.ProjectId, cancellationToken)).Project;
-        if (project.Revision != request.Revision)
-            throw new AppException(
-                ErrorCode.RevisionConflict,
-                $"Project {project.Id} is at revision {project.Revision}, the export was asked for {request.Revision}");
+        request.EnsureCurrent(project);
 
         var stickers = (await settings.GetAsync(cancellationToken)).Folders.Stickers;
         foreach (var segmentId in run.SegmentsToDo)

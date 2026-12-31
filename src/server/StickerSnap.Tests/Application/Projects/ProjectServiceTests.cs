@@ -340,6 +340,29 @@ public sealed class ProjectServiceTests
         await _events.Received(1).ProjectRemovedAsync(Cat.Id, Arg.Any<CancellationToken>());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_replaced_or_missing_project_can_only_be_forgotten(bool replaced)
+    {
+        await ListedAsync(Cat, CatPath);
+        if (replaced) _files[CatPath] = Cat with { Id = Guid.NewGuid() };
+        else _files.Remove(CatPath);
+
+        var remove = () => _service.RemoveAsync(Cat.Id, RemoveMode.Trash, Cancel);
+
+        (await remove.Should().ThrowAsync<AppException>()).Which.Code.Should().Be(ErrorCode.ProjectNotFound);
+        _registry.Cards.Should().Equal(ProjectCard.Of(Cat, CatPath));
+        _watch.DidNotReceive().Forget(Cat.Id);
+        await _events.DidNotReceiveWithAnyArgs().ProjectRemovedAsync(default, Cancel);
+
+        await _service.RemoveAsync(Cat.Id, RemoveMode.Forget, Cancel);
+
+        _registry.Cards.Should().BeEmpty();
+        await _trash.DidNotReceiveWithAnyArgs().MoveToTrashAsync(default!, Cancel);
+        await _events.Received(1).ProjectRemovedAsync(Cat.Id, Arg.Any<CancellationToken>());
+    }
+
     [Fact]
     public async Task Keeps_the_project_on_the_list_when_the_trash_refuses_it()
     {

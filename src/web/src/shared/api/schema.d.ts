@@ -238,8 +238,13 @@ export interface paths {
         /**
          * Убрать из списка или отправить .ssproj в корзину
          * @description Артборд 6-3. Этап 1a.
-         *     `mode=forget` — убрать из списка, файл остаётся.
-         *     `mode=trash` — .ssproj в корзину; исходник и .webm не трогаем.
+         *     `mode=forget` убирает карточку из списка без чтения и изменения файла.
+         *     `mode=trash` читает .ssproj и сверяет ID с карточкой перед перемещением в корзину.
+         *     Если файл недоступен или ID не совпадает, сервер возвращает 404 `project_not_found`.
+         *     Для повреждённого файла или более новой схемы возвращает 422 `project_invalid`
+         *     или `project_too_new`. В этих случаях файл и карточка остаются на месте.
+         *     Сбой перемещения или записи списка даёт 507 `save_failed` или `disk_full`.
+         *     Оба режима сохраняют исходник и экспортированные .webm.
          */
         delete: operations["deleteProject"];
         options?: never;
@@ -435,6 +440,8 @@ export interface paths {
          *
          *     - Новое `preview` по тому же проекту само отменяет предыдущее.
          *     - `export` и `publish` идут по сохранённой ревизии: SPA сначала дожидается автосохранения.
+         *     - Сервер запоминает исходник при приёме `export` и `publish`. Если при выполнении
+         *       обнаружится замена исходника, задача завершится с ошибкой `revision_conflict`.
          *     - Вторая `publish`, пока идёт первая, становится в `queued`.
          */
         post: operations["createJob"];
@@ -502,6 +509,8 @@ export interface paths {
         /**
          * «Повторить сейчас»
          * @description Артборды 3c F, 7-6. Этап 1c. Для неушедших стикеров или неудавшегося экспорта.
+         *     Если исходник проекта заменён, сервер отклоняет повтор с 409 `revision_conflict`.
+         *     Для нового исходника нужно создать новую задачу.
          */
         post: operations["retryJob"];
         delete?: never;
@@ -2084,6 +2093,8 @@ export interface operations {
                 content?: never;
             };
             404: components["responses"]["NotFound"];
+            422: components["responses"]["UnprocessableContent"];
+            507: components["responses"]["InsufficientStorage"];
             default: components["responses"]["Problem"];
         };
     };

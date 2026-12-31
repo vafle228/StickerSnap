@@ -112,7 +112,7 @@ public sealed class PublishExecutorTests : IAsyncDisposable
 
     private static readonly PublishTarget NewCats = new PublishTarget.New("Коты", "cats", PackKind.Regular);
 
-    private Job Start(JobRequest.Publish request) => _queue.Enqueue(request);
+    private Job Start(JobRequest.Publish request) => _queue.Enqueue(request with { AcceptedSource = Cat.Source });
 
     private Task<Job> UntilAsync(Job job, JobState state) => _events.UntilAsync(job.Id, state);
 

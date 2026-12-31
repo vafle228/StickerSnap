@@ -17,7 +17,11 @@ export type ExportToast = Pick<
 const nameOf = (segments: Segment[], id: string) => segments.find((s) => s.id === id)?.name ?? id;
 
 /** What the popup says for the job as it is now; undefined once there is nothing to say. */
-export function exportToast(job: Job, segments: Segment[]): ExportToast | undefined {
+export function exportToast(
+  job: Job,
+  segments: Segment[],
+  projectName: string,
+): ExportToast | undefined {
   const total = job.items.length;
   if (job.state === "queued" || job.state === "running") {
     const index = Math.max(
@@ -65,8 +69,9 @@ export function exportToast(job: Job, segments: Segment[]): ExportToast | undefi
     const failure = job.error ?? toProblem(new Error(`job ${job.id} failed without a problem`));
     return {
       tone: "danger",
-      title: t("export.failed"),
-      description: problemText(failure).title,
+      title: t("export.failedProject", { name: projectName }),
+      description:
+        failure.code === "revision_conflict" ? t("export.changed") : problemText(failure).title,
       details:
         failure.log || failure.traceId
           ? { log: failure.log, traceId: failure.traceId || undefined }

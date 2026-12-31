@@ -21,7 +21,9 @@ public sealed class JobService(IJobQueue queue, IProjectService projects, IPackS
     /// <inheritdoc/>
     public async Task<Job> CreateAsync(JobRequest request, CancellationToken cancellationToken)
     {
-        await CheckAsync(request, request.SegmentIds, cancellationToken);
+        var project = (await projects.GetAsync(request.ProjectId, cancellationToken)).Project;
+        if (request is JobRequest.Output output) request = output with { AcceptedSource = project.Source };
+        await CheckAsync(request, project, request.SegmentIds, cancellationToken);
         return queue.Enqueue(request);
     }
 
@@ -42,26 +44,26 @@ public sealed class JobService(IJobQueue queue, IProjectService projects, IPackS
         {
             // What was sent stays sent: only the rest counts against the pack's room
             var undone = job.Items.Where(item => item.State != JobItemState.Done).Select(item => item.SegmentId).ToList();
-            await CheckAsync(queue.RequestOf(id), undone, cancellationToken);
+            var request = queue.RequestOf(id);
+            var project = (await projects.GetAsync(request.ProjectId, cancellationToken)).Project;
+            await CheckAsync(request, project, undone, cancellationToken);
         }
         return queue.Retry(id);
     }
 
     /// <param name="segmentIds">The segments the job will do: all of them, or those a retry does again</param>
-    private async Task CheckAsync(JobRequest request, IReadOnlyList<string> segmentIds, CancellationToken cancellationToken)
+    private async Task CheckAsync(JobRequest request, Project project, IReadOnlyList<string> segmentIds, CancellationToken cancellationToken)
     {
-        var project = (await projects.GetAsync(request.ProjectId, cancellationToken)).Project;
+        if (request is JobRequest.Output output) output.EnsureCurrent(project);
         switch (request)
         {
             case JobRequest.Preview preview:
                 CheckSegment(preview.Segment, project);
                 break;
             case JobRequest.Export export:
-                CheckRevision(export.Revision, project);
                 CheckSegmentIds(export.SegmentIds, "segmentIds", project);
                 break;
             case JobRequest.Publish publish:
-                CheckRevision(publish.Revision, project);
                 CheckSegmentIds(publish.SegmentIds, "items", project);
                 await CheckPublishAsync(publish, segmentIds, project, cancellationToken);
                 break;
@@ -77,14 +79,6 @@ public sealed class JobService(IJobQueue queue, IProjectService projects, IPackS
         var known = (await packs.ListAsync(cancellationToken))
             .FirstOrDefault(pack => string.Equals(pack.Name, publish.Target.PackName, StringComparison.OrdinalIgnoreCase));
         PublishPlans.For(publish, [.. segmentIds], project, known);
-    }
-
-    private static void CheckRevision(int revision, Project project)
-    {
-        if (revision != project.Revision)
-            throw new AppException(
-                ErrorCode.RevisionConflict,
-                $"Project {project.Id} is at revision {project.Revision}, the job was asked for {revision}");
     }
 
     /// <summary>The segments of the job exist in the saved scene, each once.</summary>

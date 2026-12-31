@@ -69,8 +69,12 @@ public interface IProjectService
 
     /// <summary>
     /// DELETE /projects/{id}: off the list, and with <see cref="RemoveMode.Trash"/> its .ssproj to
-    /// the system's trash. The source video and the exported stickers are never touched.
+    /// the system's trash only if the file still holds this project. Forget needs only the card.
+    /// The source video and the exported stickers are never touched.
     /// </summary>
-    /// <exception cref="AppException">project_not_found when the id is not on the list; save_failed</exception>
+    /// <exception cref="AppException">
+    /// project_not_found when the id is not on the list; for trash also what <see cref="GetAsync"/>
+    /// throws for the file, or save_failed
+    /// </exception>
     Task RemoveAsync(Guid id, RemoveMode mode, CancellationToken cancellationToken);
 }

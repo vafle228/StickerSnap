@@ -96,6 +96,7 @@ describe("the export popup (3c, F)", () => {
         ],
       }),
       segments,
+      "Кот",
     );
     expect(toast?.title).toBe("Экспорт 2 из 2");
     expect(toast?.description).toBe("Стикер 2 · кодирую");
@@ -109,6 +110,7 @@ describe("the export popup (3c, F)", () => {
         items: [{ segmentId: "seg-1", state: "done", fraction: 1, export: result }],
       }),
       segments,
+      "Кот",
     );
     expect(toast?.tone).toBe("success");
     expect(toast?.title).toBe("Стикер 1.webm готов");
@@ -131,9 +133,10 @@ describe("the export popup (3c, F)", () => {
         },
       }),
       segments,
+      "Кот",
     );
     expect(toast?.tone).toBe("danger");
-    expect(toast?.title).toBe("Экспорт не удался");
+    expect(toast?.title).toBe("Экспорт не удался · «Кот»");
     expect(toast?.description).toBe("Не хватает места на диске");
     expect(toast?.details?.log).toBe("No space left on device");
   });

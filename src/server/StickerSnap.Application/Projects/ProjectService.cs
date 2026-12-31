@@ -167,8 +167,15 @@ public sealed class ProjectService(
     public Task RemoveAsync(Guid id, RemoveMode mode, CancellationToken cancellationToken) =>
         UnderLockAsync(id, async () =>
         {
-            var card = await FindAsync(id, cancellationToken);
-            if (mode == RemoveMode.Trash) await trash.MoveToTrashAsync(card.Path, cancellationToken);
+            if (mode == RemoveMode.Trash)
+            {
+                var (card, _) = await ReadAsync(id, cancellationToken);
+                await trash.MoveToTrashAsync(card.Path, cancellationToken);
+            }
+            else
+            {
+                await FindAsync(id, cancellationToken);
+            }
 
             await registry.RemoveAsync(id, cancellationToken);
             watch.Forget(id);

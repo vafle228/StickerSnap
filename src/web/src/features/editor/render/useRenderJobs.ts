@@ -8,7 +8,7 @@ import { platform } from "../../../shared/platform";
 import { t } from "../../../shared/strings/ru";
 import { useEditor, useSegment } from "../model/store";
 import { useDebounced } from "../useDebounced";
-import { cancelJob, exportSegments, startPreview } from "./actions";
+import { cancelJob, retryExport, startPreview } from "./actions";
 import { setPreviewFile, signature, useRender } from "./store";
 import { exportToast } from "./toast";
 
@@ -61,11 +61,11 @@ function useExportJob(project: Project | undefined) {
   }, [jobs, projectId]);
 
   useEffect(() => {
-    if (!job || job.kind !== "export") return;
+    if (!job || job.kind !== "export" || job.projectId !== projectId) return;
     if (toast.current?.jobId !== job.id) toast.current = { jobId: job.id, dismissed: false };
     const shown = toast.current;
-    const segments = useEditor.getState().scene?.segments ?? [];
-    const content = exportToast(job, segments);
+    const { scene, name } = useEditor.getState();
+    const content = exportToast(job, scene?.segments ?? [], name);
     const done = !running(job);
 
     if (job.state === "canceled" || !content) {
@@ -73,17 +73,26 @@ function useExportJob(project: Project | undefined) {
     } else if (!shown.dismissed || done) {
       // Closed while it ran: the result still comes, as a new popup (artboard 8).
       const first = job.items.find((i) => i.export)?.export;
+      const retry = async () => {
+        // The next attempt uses the same job ID and gets its own final notification.
+        finished.current.delete(job.id);
+        shown.dismissed = false;
+        const next = await retryExport(client, job, name);
+        if (
+          !next ||
+          finished.current.has(job.id) ||
+          useRender.getState().exporting ||
+          useEditor.getState().projectId !== next.projectId
+        )
+          return;
+        useRender.setState({
+          exporting: { jobId: next.id, segmentIds: next.items.map((i) => i.segmentId) },
+        });
+      };
       const action = running(job)
         ? { label: t("export.toastCancel"), onClick: () => void cancelJob(client, job.id) }
-        : job.state === "failed"
-          ? {
-              label: t("common.retry"),
-              onClick: () =>
-                void exportSegments(
-                  client,
-                  job.items.map((i) => i.segmentId),
-                ),
-            }
+        : job.state === "failed" && job.error?.code !== "revision_conflict"
+          ? { label: t("common.retry"), onClick: () => void retry() }
           : desktop && first?.path
             ? {
                 label: t("export.inFolder"),
@@ -106,7 +115,6 @@ function useExportJob(project: Project | undefined) {
 
     useRender.setState({ exporting: undefined });
     if (job.state !== "succeeded" && job.state !== "partial") return;
-    const scene = useEditor.getState().scene;
     const results = { ...useRender.getState().results };
     const exported: [string, ExportResult][] = [];
     for (const item of job.items) {
@@ -128,7 +136,7 @@ function useExportJob(project: Project | undefined) {
       p ? { ...p, exports: { ...p.exports, ...Object.fromEntries(exported) } } : p,
     );
     void client.invalidateQueries({ queryKey: keys.projects });
-  }, [job, client, desktop]);
+  }, [job, client, desktop, projectId]);
 }
 
 /** «Точное превью» (3c, D): while it is on, every settled edit asks for a new draft; the

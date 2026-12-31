@@ -4,6 +4,7 @@ import { useProject } from "../../shared/api/queries";
 import { useHotkey } from "../../shared/hotkeys";
 import { notifyProblem } from "../../shared/notify";
 import { t } from "../../shared/strings/ru";
+import { useForgetting } from "../projects/actions";
 import { EditorHeader } from "./EditorHeader";
 import styles from "./EditorScreen.module.css";
 import { Inspector } from "./inspector/Inspector";
@@ -47,7 +48,8 @@ export function EditorScreen({ hidden }: { hidden: boolean }) {
     if (hidden) setPlaying(false);
   }, [hidden, setPlaying]);
 
-  const ready = projectId !== undefined && loadedId === projectId;
+  const forgetting = useForgetting((ids) => projectId !== undefined && ids.includes(projectId));
+  const ready = projectId !== undefined && loadedId === projectId && !forgetting;
   // After an import the editor fades in over the start screen, a step slower than a section.
   // The class goes once the fade is done, so coming back from another section is not slowed.
   const [wasReady, setWasReady] = useState(ready);

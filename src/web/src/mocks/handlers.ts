@@ -1,10 +1,12 @@
 import type {
   AccountLink,
   Job,
+  JobRequest,
   Pack,
   PackNameCheck,
   PackSticker,
   Settings,
+  SourceInfo,
 } from "../shared/api/types";
 import { app, demoLink, packSummary, summaryOf, type MockDb } from "./data";
 import { fakeHub } from "./fakeHub";
@@ -40,8 +42,17 @@ export function handlers(db: MockDb) {
   const findPack = (name: string) => db.packs.find((p) => p.name === name);
   const offline = db.scenario === "offline";
   const broken = db.scenario === "project-errors";
-  // «Ошибки проекта»: this one is damaged, so opening it fails with «Подробности»
-  const DAMAGED = "6f1d2c3a-1b2c-4d5e-8f90-0a1b2c3d4e52";
+  // Replacing the source assigns a new SourceInfo without changing the scene revision.
+  const acceptedExports = new Map<
+    string,
+    { request: Extract<JobRequest, { kind: "export" }>; source: SourceInfo }
+  >();
+  // «Ошибки проекта»: the damaged file can only be taken off the list.
+  const damagedId = broken ? "6f1d2c3a-1b2c-4d5e-8f90-0a1b2c3d4e52" : undefined;
+  const invalidProject = () =>
+    problem("project_invalid", {
+      log: "ssproj: scene.schemaVersion 7 is newer than 1; segments[2].outFrame is not a number",
+    });
   // «Не сохраняется»: the folder is out of reach for the first save; the retry 30 s later lands
   let saveFailures = db.scenario === "save-fails" ? 1 : 0;
   // The account behind a link in progress: «Отмена» gives it back, as the server does
@@ -92,23 +103,21 @@ export function handlers(db: MockDb) {
     ),
     route("post", "/api/v1/projects/open", ({ body }) => {
       const listed = db.projects.find((p) => p.path === body.path);
-      if (listed) return { status: 200, body: listed };
+      const project = listed ?? db.forgotten.find((p) => p.path === body.path);
+      if (!project) return problem("project_not_found");
+      if (project.id === damagedId) return invalidProject();
       // «Вернуть» after «Убрать из списка»: the file was there all along
-      const forgotten = db.forgotten.find((p) => p.path === body.path);
-      if (!forgotten) return problem("project_not_found");
-      db.forgotten = db.forgotten.filter((p) => p !== forgotten);
-      db.projects.push(forgotten);
-      fakeHub.emit("projectChanged", summaryOf(forgotten));
-      return { status: 200, body: forgotten };
+      if (!listed) {
+        db.forgotten = db.forgotten.filter((p) => p !== project);
+        db.projects.push(project);
+        fakeHub.emit("projectChanged", summaryOf(project));
+      }
+      return { status: 200, body: project };
     }),
     route("get", "/api/v1/projects/{id}", ({ params }) => {
-      if (broken && params.id === DAMAGED) {
-        return problem("project_invalid", {
-          log: "ssproj: scene.schemaVersion 7 is newer than 1; segments[2].outFrame is not a number",
-        });
-      }
       const project = findProject(params.id);
-      return project ? { status: 200, body: project } : problem("project_not_found");
+      if (!project) return problem("project_not_found");
+      return project.id === damagedId ? invalidProject() : { status: 200, body: project };
     }),
     route("put", "/api/v1/projects/{id}/scene", ({ params, body }) => {
       const project = findProject(params.id);
@@ -149,8 +158,11 @@ export function handlers(db: MockDb) {
     route("delete", "/api/v1/projects/{id}", ({ params, url }) => {
       const project = findProject(params.id);
       if (!project) return problem("project_not_found");
+      const mode = url.searchParams.get("mode");
+      if (mode !== "trash" && mode !== "forget") return problem("bad_request");
+      if (mode === "trash" && project.id === damagedId) return invalidProject();
       db.projects = db.projects.filter((p) => p !== project);
-      if (url.searchParams.get("mode") === "forget") db.forgotten.push(project);
+      if (mode === "forget") db.forgotten.push(project);
       fakeHub.emit("projectRemoved", { id: params.id });
       return noContent();
     }),
@@ -181,6 +193,14 @@ export function handlers(db: MockDb) {
 
     // ---------------------------------------------------------- Фоновые задачи
     route("post", "/api/v1/jobs", ({ body }) => {
+      if (body.kind === "export") {
+        const project = findProject(body.projectId);
+        if (!project) return problem("project_not_found");
+        if (project.revision !== body.revision) return problem("revision_conflict");
+        const job = startJob(db, body);
+        acceptedExports.set(job.id, { request: body, source: project.source });
+        return { status: 202, body: job };
+      }
       if (body.kind === "publish" && offline) return problem("network_unavailable");
       if (body.kind === "publish" && body.target.kind === "existing") {
         const pack = findPack(body.target.pack);
@@ -197,6 +217,16 @@ export function handlers(db: MockDb) {
     route("post", "/api/v1/jobs/{jobId}/retry", ({ params }) => {
       const job = db.jobs.get(params.jobId);
       if (!job) return problem("job_not_found");
+      if (job.kind === "export") {
+        if (job.state === "running" || job.state === "queued") return { status: 202, body: job };
+        if (job.state === "succeeded") return problem("bad_request");
+        const project = findProject(job.projectId);
+        if (!project) return problem("project_not_found");
+        const accepted = acceptedExports.get(job.id);
+        if (accepted?.source !== project.source || accepted.request.revision !== project.revision)
+          return problem("revision_conflict");
+        return { status: 202, body: startJob(db, accepted.request, job) };
+      }
       const again: Job = {
         ...job,
         progress: { ...job.progress, stage: "send", retryAt: undefined },

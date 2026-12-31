@@ -79,13 +79,18 @@ test.describe("before and after the export", () => {
     await expect(inspector.getByText("Скорее всего, снизим fps до 20")).toHaveCount(0);
   });
 
-  test("reports a failed export with «Повторить» and its details", async ({ page }) => {
+  test("reports a failed export and downloads the result of «Повторить»", async ({ page }) => {
     const inspector = await openCat(page, "export-fails");
     await inspector.getByRole("button", { name: "Экспорт WEBM" }).click();
     const failed = page.getByRole("alert").filter({ hasText: "Экспорт не удался" });
     await expect(failed).toContainText("Не хватает места на диске", { timeout: 15_000 });
     await expect(failed.getByRole("button", { name: "Повторить" })).toBeVisible();
     await expect(failed.getByRole("button", { name: "Подробности" })).toBeVisible();
+
+    const download = page.waitForEvent("download");
+    await failed.getByRole("button", { name: "Повторить" }).click();
+    expect((await download).suggestedFilename()).toBe("Стикер 1.webm");
+    await expect(inspector.getByRole("region", { name: "Стикер 1.webm готов" })).toBeVisible();
   });
 
   test("waits for a segment before it can export", async ({ page }) => {

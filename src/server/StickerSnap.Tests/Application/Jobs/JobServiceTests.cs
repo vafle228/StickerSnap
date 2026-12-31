@@ -2,9 +2,13 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using StickerSnap.Application.Account;
 using StickerSnap.Application.Diagnostics;
+using StickerSnap.Application.Exports;
 using StickerSnap.Application.Jobs;
+using StickerSnap.Application.Media;
 using StickerSnap.Application.Packs;
 using StickerSnap.Application.Projects;
+using StickerSnap.Application.Publish;
+using StickerSnap.Application.Render;
 using StickerSnap.Application.Settings;
 using StickerSnap.Core.Account;
 using StickerSnap.Core.Errors;
@@ -12,7 +16,9 @@ using StickerSnap.Core.Jobs;
 using StickerSnap.Core.Media;
 using StickerSnap.Core.Packs;
 using StickerSnap.Core.Projects;
+using StickerSnap.Core.Settings;
 using StickerSnap.Tests.Application.Projects;
+using StickerSnap.Tests.Application.Publish;
 using StickerSnap.Tests.Core.Projects;
 using StickerSnap.Tests.Infrastructure.Projects;
 
@@ -30,6 +36,7 @@ public sealed class JobServiceTests : IAsyncDisposable
     private readonly ControlledExecutor _publishes = new(JobKind.Publish);
     private readonly InMemoryProjectRegistry _registry = new();
     private readonly IProjectStore _store = Substitute.For<IProjectStore>();
+    private readonly IProjectService _projects;
     private readonly JobQueue _queue;
     private readonly JobService _service;
     private readonly IPackService _packs = Substitute.For<IPackService>();
@@ -43,11 +50,11 @@ public sealed class JobServiceTests : IAsyncDisposable
         _store.ReadAsync(CatPath, Arg.Any<CancellationToken>()).Returns(_ => _onDisk);
         var sources = Substitute.For<ISourcePresence>();
         sources.Of(Arg.Any<string>()).Returns(PresenceStatus.Ok);
-        var projects = new ProjectService(
+        _projects = new ProjectService(
             _registry, _store, Substitute.For<ITrash>(), sources, _events, Imports.Unused(), Substitute.For<ISettingsService>(),
             Substitute.For<ISourceWatch>(), _clock);
         _queue = new JobQueue([_exports, _publishes], _events, Substitute.For<IErrorJournal>(), _clock, NullLogger<JobQueue>.Instance);
-        _service = new JobService(_queue, projects, _packs, _account);
+        _service = new JobService(_queue, _projects, _packs, _account);
         _account.GetAsync(Arg.Any<CancellationToken>()).Returns(new AccountLink.Linked(new LinkedUser(42, "Дима", "dima"), "DESKTOP-7F3K2Q"));
         HasPacks(Cats(count: 3));
     }
@@ -197,6 +204,63 @@ public sealed class JobServiceTests : IAsyncDisposable
 
         retried.State.Should().Be(JobState.Running);
         (await _exports.NextAsync()).Run.Job.Id.Should().Be(job.Id);
+    }
+
+    [Theory]
+    [InlineData(JobKind.Export, false)]
+    [InlineData(JobKind.Publish, false)]
+    [InlineData(JobKind.Export, true)]
+    [InlineData(JobKind.Publish, true)]
+    public async Task A_queued_job_and_its_retry_never_use_a_replacement_video_at_the_same_revision(JobKind kind, bool samePath)
+    {
+        await ListedAsync();
+        var telegram = new FakeTelegram();
+        telegram.Has(CatsName, PackKind.Regular, 3);
+        var settings = Substitute.For<ISettingsService>();
+        settings.GetAsync(Arg.Any<CancellationToken>()).Returns(UserSettings.Default(new Folders("/projects", "/stickers")));
+        var exporter = Substitute.For<ISegmentExporter>();
+        var rendered = new List<ProjectSource>();
+        exporter.ExportAsync(Arg.Any<Project>(), Arg.Any<Segment>(), Arg.Any<string>(), Arg.Any<IProgress<RenderProgress>>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var source = call.Arg<Project>().Source;
+                rendered.Add(source);
+                return SampleExports.Of(call.Arg<Segment>(), source);
+            });
+
+        // The other kind of job holds the shared lane until the source has changed.
+        var blocker = kind == JobKind.Export ? _publishes : _exports;
+        IJobExecutor executor = kind == JobKind.Export
+            ? new ExportExecutor(_projects, settings, exporter)
+            : new PublishExecutor(_projects, _account, _packs, telegram, settings, exporter,
+                Substitute.For<IMediaProbe>(), Substitute.For<ISourcePresence>(), _clock);
+        await using var queue = new JobQueue([blocker, executor], _events, Substitute.For<IErrorJournal>(), _clock, NullLogger<JobQueue>.Instance);
+        var service = new JobService(queue, _projects, _packs, _account);
+        var export = new JobRequest.Export(Cat.Id, Cat.Revision, ["seg-1"]);
+        var publish = Publish(IntoCats);
+        await service.CreateAsync(kind == JobKind.Export ? publish : export, Cancel);
+        var running = await blocker.NextAsync();
+        JobRequest request = kind == JobKind.Export ? export : publish;
+        var queued = await service.CreateAsync(request, Cancel);
+        queued.State.Should().Be(JobState.Queued);
+
+        var replacement = Cat.Source with { Path = samePath ? Cat.Source.Path : "/other/cat.gif", Fingerprint = "v1:other" };
+        _onDisk = Cat with { Source = replacement };
+        running.Complete();
+
+        var failed = await _events.UntilAsync(job => job.Id == queued.Id && job.IsOver);
+        failed.State.Should().Be(JobState.Failed);
+        failed.Error!.Code.Should().Be(ErrorCode.RevisionConflict);
+        var retry = () => service.RetryAsync(queued.Id, Cancel);
+        (await retry.Should().ThrowAsync<AppException>()).Which.Code.Should().Be(ErrorCode.RevisionConflict);
+        rendered.Should().BeEmpty();
+        telegram.Calls.Should().BeEmpty();
+
+        var fresh = await service.CreateAsync(request, Cancel);
+        var done = await _events.UntilAsync(job => job.Id == fresh.Id && job.IsOver);
+        done.State.Should().Be(JobState.Succeeded);
+        rendered.Should().Equal(replacement);
+        telegram.Calls.Contains("upload").Should().Be(kind == JobKind.Publish);
     }
 
     [Fact]
