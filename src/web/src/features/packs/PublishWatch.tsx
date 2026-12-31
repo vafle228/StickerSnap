@@ -98,6 +98,16 @@ function endOf(job: Job, pack: string, onRetry: () => void) {
       timeout: null,
     };
   }
+  if (job.error?.code === "revision_conflict") {
+    return {
+      ...progress,
+      tone: "warning" as const,
+      title: done ? t("packs.partial.title", { done, total, pack }) : t("packs.stopped"),
+      description: t("packs.changed"),
+      action: undefined,
+      timeout: null,
+    };
+  }
   if (job.state === "partial") {
     return {
       ...progress,

@@ -326,6 +326,9 @@ export const ru = {
   "packs.partial.title": "Отправлено {done} из {total} в «{pack}»",
   "packs.partial.text": "Остальные не ушли. «Повторить» отправит только их.",
   "packs.partial.retry": "Повторить",
+  "packs.stopped": "Публикация остановлена",
+  "packs.changed":
+    "Проект или исходное видео изменились. Проверьте видео и заново выберите неотправленные стикеры.",
 
   "publish.title": "Опубликовать в Telegram",
   "publish.account": "Публикуем на аккаунт {name}",
@@ -486,6 +489,11 @@ export const ru = {
   "export.concessions": "с уступками",
   "export.inFolder": "В папке",
   "export.failed": "Экспорт не удался",
+  "export.failedProject": "Экспорт не удался · «{name}»",
+  "export.openToRetry": "Чтобы повторить экспорт, откройте проект «{name}».",
+  "export.segmentRemoved": "Отрезок удалён. Выберите отрезки для нового экспорта.",
+  "export.changed":
+    "Проект или исходное видео изменились. Проверьте видео и запустите экспорт заново.",
 
   "concession.fps": "{to} fps",
   "concession.crf": "CRF {to}",
@@ -672,7 +680,7 @@ export const ru = {
   "error.project_too_new.text": "Обновите StickerSnap, чтобы открыть его.",
   "error.save_failed.title": "Не получается сохранить проект",
   "error.save_failed.text": "Нет места или доступа к папке. Попробуем ещё раз через 30 секунд.",
-  "error.revision_conflict.title": "Проект изменили в другой вкладке",
+  "error.revision_conflict.title": "Проект или исходное видео изменились",
   "error.revision_conflict.text": "Обновите страницу, чтобы увидеть последнюю версию.",
   "error.disk_full.title": "Не хватает места на диске",
   "error.disk_full.text": "Освободите место и повторите экспорт.",

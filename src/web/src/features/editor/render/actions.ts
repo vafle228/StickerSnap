@@ -1,8 +1,10 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { api, call } from "../../../shared/api/client";
 import { applyJob } from "../../../shared/api/live";
-import type { Segment } from "../../../shared/api/types";
-import { notifyProblem } from "../../../shared/notify";
+import { keys } from "../../../shared/api/queries";
+import type { Job, Segment } from "../../../shared/api/types";
+import { notify, notifyProblem } from "../../../shared/notify";
+import { t } from "../../../shared/strings/ru";
 import { flushSave } from "../model/autosave";
 import { useEditor } from "../model/store";
 import { signature, useRender } from "./store";
@@ -24,6 +26,35 @@ export async function exportSegments(client: QueryClient, segmentIds: string[]) 
     useRender.setState({ exporting: { jobId: job.id, segmentIds } });
   } catch (error) {
     notifyProblem(error, { key: "export" });
+  }
+}
+
+/** Retry by ID so the server checks the source it accepted with the original export. */
+export async function retryExport(client: QueryClient, job: Job, name: string) {
+  const { projectId, scene } = useEditor.getState();
+  if (projectId !== job.projectId) {
+    notify.toast({ tone: "warning", title: t("export.openToRetry", { name }) });
+    return;
+  }
+  if (job.items.some((item) => !scene?.segments.some((s) => s.id === item.segmentId))) {
+    notify.toast({ tone: "warning", title: t("export.segmentRemoved") });
+    return;
+  }
+  if (useRender.getState().exporting) return;
+  const revision = await flushSave().catch(() => undefined);
+  if (revision === undefined || useEditor.getState().projectId !== projectId) return;
+
+  try {
+    // A jobUpdated event can finish this attempt before its 202 arrives.
+    const updates = () => client.getQueryState(keys.job(job.id))?.dataUpdateCount;
+    const before = updates();
+    const again = await call(
+      api.POST("/api/v1/jobs/{jobId}/retry", { params: { path: { jobId: job.id } } }),
+    );
+    if (updates() === before) applyJob(client, again);
+    return again;
+  } catch (error) {
+    notifyProblem(error, { key: "export-retry" });
   }
 }
 
